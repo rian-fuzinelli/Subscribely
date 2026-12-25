@@ -30,6 +30,7 @@
   </ItemGroup>
 
   <ItemGroup Label="Security pins (transitive)">
+    <PackageVersion Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
     <PackageVersion Include="Newtonsoft.Json" Version="13.0.4" />
   </ItemGroup>
 
