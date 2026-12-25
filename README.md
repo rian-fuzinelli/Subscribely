@@ -1,10 +1,13 @@
 # Subscribely
 
-A **subscription and billing system** for companies that sell software as a service (SaaS). It decides who pays,
-how much, when, and what they can use.
+A multi-tenant **subscription and billing system** for software sold as a service. It decides who pays, how much, when,
+and what they can use, and keeps each customer's data in its own database.
 
-Each customer is a company that signs up, picks a plan and invites its team. From there, Subscribely handles
-the rest:
+[Architecture](#architecture) · [Design decisions](#design-decisions) · [When something fails](#when-something-fails) · [Run it locally](#running-locally)
+
+## What it does
+
+A customer is a company that signs up, picks a plan and invites its team. From there:
 
 - **Free trial** of 14 days, with no card required and an email reminder three days before it ends.
 - **Automatic billing** when the trial ends and at every renewal, monthly or yearly.
@@ -19,12 +22,53 @@ the rest:
 |---|---|
 | ![Plan change screen](docs/screenshots/change-plan.png) | ![Playground with three projects](docs/screenshots/playground.png) |
 
-## How it is built
+## Architecture
 
-- .NET 10 API: a modular monolith with a dedicated database for each customer.
-- Infrastructure: PostgreSQL, Redis to count usage, Hangfire for scheduled jobs, and a simulated payment gateway that sends signed webhooks, as a real one would.
-- Next.js web portal, where customers see their subscription, invoices and usage.
-- Tests: more than 300 automated tests covering these flows end to end.
+A modular monolith in .NET 10. Each module is its own project and exposes only its contracts; architecture tests fail the
+build when a module reaches into another.
+
+```mermaid
+flowchart LR
+    Portal[Next.js portal] --> API[.NET 10 API]
+    Client[Customer's system] -- API key --> API
+    API --> Catalog[(Catalog database<br/>accounts, plans, invoices, outbox)]
+    API --> Tenants[(One database<br/>per customer)]
+    API -- usage counters --> Redis[(Redis)]
+    Jobs[Hangfire jobs] --> Catalog
+    Jobs -- charge --> Gateway[Payment gateway<br/>simulated]
+    Gateway -- signed webhook --> API
+```
+
+What happens at a renewal:
+
+```mermaid
+flowchart LR
+    A[Billing renews and<br/>issues the invoice] -- event --> B[Payments charges<br/>the card]
+    B --> C[Gateway confirms<br/>by webhook]
+    C --> D[Billing marks the<br/>invoice as paid]
+    D -- event --> E[Notifications<br/>sends the receipt]
+```
+
+| Module | Responsibility |
+|---|---|
+| Tenancy | Sign-up, creation of the customer's database, users, sessions and API keys |
+| Billing | Plans, subscriptions, proration and invoices |
+| Payments | Cards, charges, retries and gateway webhooks |
+| Metering | Monthly quota, counted in Redis with an atomic script |
+| Notifications, Audit | Emails, and an append-only record of changes |
+| Projects | A small demo product that consumes the quota |
+
+## Design decisions
+
+- **One database per customer.** A query that forgets a filter cannot return another customer's product data. The cost is
+  running migrations on every database.
+- **Events saved with the change (transactional outbox).** An invoice and the event that charges it are committed together,
+  so neither exists without the other. Delivery can repeat, so every consumer is idempotent.
+- **Charges carry an idempotency key.** A charge can be sent again after a crash or a timeout without charging twice.
+- **Money is an integer in cents, and time is injected.** Tests move the clock through a 14-day trial and failed payments
+  in seconds.
+
+The full list, with the context and consequences of each one, is in the [architecture decisions](docs/architecture.md).
 
 ## When something fails
 
@@ -88,11 +132,12 @@ control the clock.
 You need the [.NET 10 SDK](https://dotnet.microsoft.com/download), Docker running and, for the portal, [Node.js 22+](https://nodejs.org/).
 
 ```bash
-dotnet test                                   # unit, architecture and integration tests (includes the end-to-end scenarios)
+dotnet test                                   # unit, architecture and integration tests
 cd web && npm ci && npm test && npm run build # portal
 ```
 
-The integration tests start PostgreSQL, Redis and Mailpit in containers automatically.
+There are more than 300 .NET tests. The integration tests start PostgreSQL, Redis and Mailpit in containers and follow whole
+scenarios, such as trial → invoice → failed payment → suspension → reactivation, or one customer trying to read another's data.
 
 ## Structure
 
@@ -107,8 +152,13 @@ specs/                  specification of each module, written before the code
 docs/                   architecture decisions
 ```
 
-To understand the reasoning behind the technical choices, read the [architecture decisions](docs/architecture.md).
-The [specs overview](specs/OVERVIEW.md) is in Portuguese.
+The [module specs](specs/OVERVIEW.md) are in Portuguese.
+
+## Scope
+
+- The payment gateway is simulated. A real one, such as Stripe, means implementing `IPaymentGateway`.
+- Amounts are in Brazilian reais (BRL) only, and the portal is in Portuguese.
+- All customer databases live on the same PostgreSQL server.
 
 ## License
 
