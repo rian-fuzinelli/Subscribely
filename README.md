@@ -1,28 +1,28 @@
 # Subscribely
 
-Sistema de **assinaturas e cobrança** para empresas que vendem software por assinatura (SaaS): quem paga,
-quanto, quando e o que pode usar.
+A **subscription and billing system** for companies that sell software as a service (SaaS). It decides who pays,
+how much, when, and what they can use.
 
-Cada cliente é uma empresa que cria a conta, escolhe um plano e convida a equipe. A partir daí o Subscribely
-cuida do resto:
+Each customer is a company that signs up, picks a plan and invites its team. From there, Subscribely handles
+the rest:
 
-- **Teste grátis** de 14 dias, sem cartão, com aviso por e-mail três dias antes do fim.
-- **Cobrança automática** no fim do teste e a cada renovação (mensal ou anual).
-- **Troca de plano com conta exata:** o upgrade vale na hora e cobra só a diferença proporcional; o downgrade fica para o fim do período.
-- **Inadimplência tratada:** novas tentativas em 1, 3 e 7 dias, suspensão do acesso e cancelamento após 30 dias — sem nunca apagar os dados do cliente.
-- **Limite de uso** de requisições e de usuários por plano, com alertas em 80% e 100%.
-- **E-mails** de convite, senha, faturas e alertas, e uma **trilha de auditoria** de tudo o que muda.
+- **Free trial** of 14 days, with no card required and an email reminder three days before it ends.
+- **Automatic billing** when the trial ends and at every renewal, monthly or yearly.
+- **Exact plan changes:** an upgrade applies immediately and charges only the prorated difference; a downgrade waits until the end of the period.
+- **Failed payments:** new attempts after 1, 3 and 7 days, then suspended access, and cancellation after 30 days. Customer data is never deleted.
+- **Usage limits** on requests and users for each plan, with alerts at 80% and 100%.
+- **Emails** for invitations, passwords, invoices and alerts, plus an **audit trail** of everything that changes.
 
-## Como é construído
+## How it is built
 
-- API em .NET 10: monolito modular, com um banco de dados exclusivo por cliente.
-- Infraestrutura: PostgreSQL, Redis para contar o uso, Hangfire para as tarefas agendadas e um gateway de pagamento simulado que manda confirmações assinadas, como um gateway real faria.
-- Portal web em Next.js, onde o cliente vê a assinatura, as faturas e o uso.
-- Testes: mais de 300 automatizados cobrindo esses fluxos de ponta a ponta.
+- .NET 10 API: a modular monolith with a dedicated database for each customer.
+- Infrastructure: PostgreSQL, Redis to count usage, Hangfire for scheduled jobs, and a simulated payment gateway that sends signed webhooks, as a real one would.
+- Next.js web portal, where customers see their subscription, invoices and usage.
+- Tests: more than 300 automated tests covering these flows end to end.
 
-## Rodando localmente
+## Running locally
 
-Você só precisa do [Docker Desktop](https://www.docker.com/products/docker-desktop/).
+All you need is [Docker Desktop](https://www.docker.com/products/docker-desktop/).
 
 ```bash
 git clone https://github.com/rian-fuzinelli/Subscribely.git
@@ -31,62 +31,64 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
-A primeira subida leva alguns minutos (compila a API e o portal). Depois, abra **http://localhost:3000**.
+The first start takes a few minutes, because it builds the API and the portal. Then open **http://localhost:3000**.
 
-| Endereço | O que é |
+| Address | What it is |
 |---|---|
-| http://localhost:3000 | Portal web (cadastro, assinatura, faturas, uso) |
-| http://localhost:8025 | Caixa de e-mails de teste (Mailpit): convites, faturas, alertas |
-| http://localhost:8080/scalar | Documentação interativa da API |
-| http://localhost:8080/health/ready | Saúde da API |
+| http://localhost:3000 | Web portal (sign-up, subscription, invoices, usage) |
+| http://localhost:8025 | Test inbox (Mailpit): invitations, invoices, alerts |
+| http://localhost:8080/scalar | Interactive API documentation |
+| http://localhost:8080/health/ready | API health |
 
-Para parar: `docker compose down` (os dados ficam) ou `docker compose down -v` (apaga tudo).
+To stop it, run `docker compose down` (keeps the data) or `docker compose down -v` (deletes everything).
 
-> Os valores do `.env.example` servem para rodar na sua máquina. Para qualquer outro ambiente, troque as senhas e a `JWT_SIGNING_KEY`.
+> The values in `.env.example` are meant for your own machine. For any other environment, change the passwords and `JWT_SIGNING_KEY`.
 
-## Testando em 5 minutos
+## Try it in 5 minutes
 
-1. Em http://localhost:3000, clique em **Criar conta**, escolha um plano e preencha os dados. O portal mostra a conta sendo preparada e libera o login em segundos.
-2. Em **Assinatura → Meio de pagamento**, escolha um cartão de teste. Nenhum dado de cartão real é usado:
+The portal is in Portuguese, so the labels below appear as they do on screen.
 
-   | Cartão de teste | O que acontece nas cobranças |
+1. At http://localhost:3000, click **Criar conta** (create account), choose a plan and fill in the details. The portal shows the account being prepared and lets you sign in within seconds.
+2. Under **Assinatura → Meio de pagamento** (subscription → payment method), choose a test card. No real card data is used:
+
+   | Test card | What happens to charges |
    |---|---|
-   | Visa final 4242 | Aprovadas |
-   | Visa final 0002 | Recusadas (cartão recusado) |
-   | Mastercard final 9995 | Recusadas (saldo insuficiente) |
-   | Mastercard final 3184 | Recusa a primeira tentativa e aprova as seguintes |
+   | Visa ending in 4242 | Approved |
+   | Visa ending in 0002 | Declined (card declined) |
+   | Mastercard ending in 9995 | Declined (insufficient funds) |
+   | Mastercard ending in 3184 | First attempt declined, later ones approved |
 
-3. Em **Mudar de plano**, veja a prévia do que acontece (agora com cobrança proporcional, ou no fim do período) antes de confirmar.
-4. No **Playground**, crie projetos no produto de demonstração e veja a quota do mês diminuir a cada ação.
-5. Em **Equipe**, convide alguém e abra o e-mail do convite no Mailpit (http://localhost:8025).
+3. Under **Mudar de plano** (change plan), preview what will happen before you confirm: a prorated charge now, or a change at the end of the period.
+4. In the **Playground**, create projects in the demo product and watch the monthly quota go down with each action.
+5. Under **Equipe** (team), invite someone and open the invitation email in Mailpit (http://localhost:8025).
 
-O fim do teste grátis e as renovações acontecem pelas tarefas agendadas, conforme o calendário real. Para ver
-o ciclo inteiro em segundos (teste → fatura → falha → novas tentativas → suspensão → reativação), rode os testes
-de ponta a ponta abaixo: eles controlam o relógio.
+Trial endings and renewals are handled by scheduled jobs that follow the real calendar. To see the whole cycle in
+seconds (trial → invoice → failure → retries → suspension → reactivation), run the end-to-end tests below: they
+control the clock.
 
-## Rodando os testes
+## Running the tests
 
-Requer o [.NET 10 SDK](https://dotnet.microsoft.com/download), o Docker em execução e, para o portal, o [Node.js 22+](https://nodejs.org/).
+You need the [.NET 10 SDK](https://dotnet.microsoft.com/download), Docker running and, for the portal, [Node.js 22+](https://nodejs.org/).
 
 ```bash
-dotnet test                                   # unitários, arquitetura e integração (inclui os cenários de ponta a ponta)
+dotnet test                                   # unit, architecture and integration tests (includes the end-to-end scenarios)
 cd web && npm ci && npm test && npm run build # portal
 ```
 
-Os testes de integração sobem PostgreSQL, Redis e Mailpit em containers automaticamente.
+The integration tests start PostgreSQL, Redis and Mailpit in containers automatically.
 
-## Estrutura
+## Structure
 
 ```
 src/
-  Subscribely.Api/      API: composição dos módulos, autenticação, health checks
-  BuildingBlocks/       código compartilhado (dinheiro, resultados, banco, outbox, jobs, auditoria)
+  Subscribely.Api/      API: module composition, authentication, health checks
+  BuildingBlocks/       shared code (money, results, database, outbox, jobs, audit)
   Modules/              Tenancy, Billing, Payments, Metering, Notifications, Audit, Projects
-web/                    portal em Next.js (detalhes em web/README.md)
-tests/                  testes unitários, de arquitetura e de integração
-specs/                  especificação de cada módulo, escrita antes do código
-docs/                   decisões de arquitetura
+web/                    Next.js portal (details in web/README.md)
+tests/                  unit, architecture and integration tests
+specs/                  specification of each module, written before the code
+docs/                   architecture decisions
 ```
 
-Quer entender o porquê das escolhas técnicas? Veja as [decisões de arquitetura](docs/architecture.md) e a
-[visão geral das specs](specs/OVERVIEW.md).
+To understand the reasoning behind the technical choices, read the [architecture decisions](docs/architecture.md)
+and the [specs overview](specs/OVERVIEW.md), both in Portuguese.
