@@ -91,6 +91,12 @@ internal sealed class Charge
 
     public DateTimeOffset? CompletedAt { get; private set; }
 
+    /// <summary>
+    /// O gateway não respondeu a tempo, então o resultado é desconhecido: ele pode ter cobrado mesmo assim.
+    /// Um sucesso que chegue depois por webhook ainda vale.
+    /// </summary>
+    public bool HasUnknownOutcome => Status == ChargeStatus.Failed && FailureCode == GatewayUnavailable;
+
     public bool IsTerminal => Status != ChargeStatus.Pending;
 
     public static string KeyFor(Guid invoiceId, int attempt) =>
@@ -114,6 +120,7 @@ internal sealed class Charge
     public void Succeed(DateTimeOffset now)
     {
         Status = ChargeStatus.Succeeded;
+        FailureCode = null;
         CompletedAt = now;
     }
 

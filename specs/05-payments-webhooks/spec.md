@@ -53,7 +53,9 @@ disparam o dunning.
 |---|---|
 | Timestamp da assinatura > 5 min | 401 (anti-replay) |
 | Body alterado | 401 |
-| Gateway fora do ar ao criar a charge | Retry do resilience handler; se esgotar, a charge fica `Failed` com `gateway_unavailable` e entra no dunning |
+| Gateway fora do ar ao criar a charge | Retry do resilience handler; se esgotar, a charge fica `Failed` com `gateway_unavailable` e entra no dunning. Um sucesso que chegue depois por webhook ainda paga a fatura |
+| Processo cai antes da resposta do gateway | A charge `Pending` é reenviada após 10 min com a mesma chave de idempotência |
+| Webhook gravado mas não enfileirado | O reenvio do gateway retoma o processamento |
 | Webhook chega antes do commit da charge | Processamento reenfileirado com backoff (até 5×) até a charge existir |
 | Fatura anulada com charge pendente | Sucesso posterior → evento `ignored` + alerta de reconciliação |
 | Dois webhooks iguais simultâneos | O UNIQUE garante 1 inserção; o outro recebe 200 |

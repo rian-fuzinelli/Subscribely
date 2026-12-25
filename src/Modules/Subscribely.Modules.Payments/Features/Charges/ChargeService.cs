@@ -4,6 +4,7 @@ using Microsoft.Extensions.Options;
 using Polly.CircuitBreaker;
 using Polly.Timeout;
 using Subscribely.Infrastructure.Persistence;
+using Subscribely.Infrastructure.Tenancy;
 using Subscribely.Modules.Billing.Contracts;
 using Subscribely.Modules.Payments.Domain;
 using Subscribely.Modules.Payments.Gateway;
@@ -18,6 +19,7 @@ internal sealed partial class ChargeService(
     IPaymentGateway gateway,
     IBillingApi billing,
     IOptions<PaymentsOptions> options,
+    TenantContext tenantContext,
     TimeProvider time,
     ILogger<ChargeService> logger)
 {
@@ -65,21 +67,53 @@ internal sealed partial class ChargeService(
             return ChargePending;
         }
 
+        await SubmitAsync(charge, method.GatewayToken, ct);
+        return charge;
+    }
+
+    /// <summary>
+    /// Reenvia uma charge <c>Pending</c> que nunca recebeu resposta, com a mesma chave de idempotência.
+    /// Fatura que deixou de estar aberta não é cobrada: a charge é encerrada.
+    /// </summary>
+    /// <returns><c>true</c> se a charge foi enviada ao gateway.</returns>
+    public async Task<bool> ResubmitAsync(Guid chargeId, CancellationToken ct)
+    {
+        var charge = await db.Charges.FirstOrDefaultAsync(c => c.Id == chargeId, ct);
+        if (charge is not { Status: ChargeStatus.Pending, GatewayChargeId: null })
+        {
+            return false;
+        }
+
+        tenantContext.SetSystem(nameof(ChargeRecoveryJob), charge.TenantId);
+        var invoice = await billing.GetInvoiceAsync(charge.InvoiceId, ct);
+        var method = await db.PaymentMethods.AsNoTracking().FirstOrDefaultAsync(m => m.TenantId == charge.TenantId, ct);
+        if (invoice?.Status != "Open" || method is null)
+        {
+            // Resultado desconhecido: se o gateway chegou a cobrar, o webhook ainda aparece para reconciliação.
+            charge.Fail(Charge.GatewayUnavailable, time.GetUtcNow());
+            await db.SaveChangesAsync(ct);
+            return false;
+        }
+
+        await SubmitAsync(charge, method.GatewayToken, ct);
+        return true;
+    }
+
+    private async Task SubmitAsync(Charge charge, string paymentMethodToken, CancellationToken ct)
+    {
         try
         {
-            var created = await gateway.CreateChargeAsync(invoice.InvoiceId, invoice.TotalCents, method.GatewayToken, charge.IdempotencyKey, ct);
+            var created = await gateway.CreateChargeAsync(charge.InvoiceId, charge.AmountCents, paymentMethodToken, charge.IdempotencyKey, ct);
             charge.AttachGatewayCharge(created.Id);
             await db.SaveChangesAsync(ct);
         }
         catch (Exception ex) when (ex is HttpRequestException or TimeoutRejectedException or BrokenCircuitException
             || (ex is TaskCanceledException && !ct.IsCancellationRequested))
         {
-            LogGatewayUnavailable(logger, ex, invoice.InvoiceId, charge.Attempt);
+            LogGatewayUnavailable(logger, ex, charge.InvoiceId, charge.Attempt);
             await RegisterFailureAsync(charge, Charge.GatewayUnavailable, time.GetUtcNow(), ct);
             await db.SaveChangesAsync(ct);
         }
-
-        return charge;
     }
 
     /// <summary>Falha de uma tentativa: abre/avança o dunning (as manuais não consomem a agenda).</summary>

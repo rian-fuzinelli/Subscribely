@@ -46,6 +46,7 @@ internal sealed class ChargeConfiguration : IEntityTypeConfiguration<Charge>
         builder.ToTable("charges", t => t.HasCheckConstraint("ck_charges_amount", "amount_cents > 0"));
         builder.HasKey(c => c.Id);
         builder.Ignore(c => c.IsTerminal);
+        builder.Ignore(c => c.HasUnknownOutcome);
         builder.Property(c => c.IdempotencyKey).HasMaxLength(60);
         builder.HasIndex(c => c.IdempotencyKey).IsUnique();
         builder.HasIndex(c => new { c.InvoiceId, c.Attempt }).IsUnique();

@@ -187,9 +187,61 @@ internal sealed partial class DunningJob(IServiceScopeFactory scopes, TimeProvid
     private static partial void LogRetryFailed(ILogger logger, Exception exception, Guid invoiceId);
 }
 
+/// <summary>
+/// Reenvia ao gateway as charges que ficaram <c>Pending</c> sem resposta (o processo caiu no meio da chamada). A chave
+/// de idempotência é a mesma, então uma cobrança já aceita não se repete. Sem isto, a fatura ficaria bloqueada.
+/// </summary>
+internal sealed partial class ChargeRecoveryJob(IServiceScopeFactory scopes, TimeProvider time, ILogger<ChargeRecoveryJob> logger)
+{
+    public const int BatchSize = 100;
+
+    /// <summary>Folga sobre o tempo máximo de uma chamada ao gateway (10 s), para não disputar com uma em andamento.</summary>
+    public static readonly TimeSpan StaleAfter = TimeSpan.FromMinutes(10);
+
+    [DisableConcurrentExecution(timeoutInSeconds: 300)]
+    [AutomaticRetry(Attempts = 3)]
+    public async Task<int> RunAsync(CancellationToken cancellationToken)
+    {
+        var limit = time.GetUtcNow() - StaleAfter;
+        List<Guid> stale;
+        await using (var scope = scopes.CreateAsyncScope())
+        {
+            stale = await scope.ServiceProvider.GetRequiredService<PaymentsDbContext>().Charges.AsNoTracking()
+                .Where(c => c.Status == ChargeStatus.Pending && c.GatewayChargeId == null && c.CreatedAt <= limit)
+                .OrderBy(c => c.CreatedAt).Take(BatchSize).Select(c => c.Id)
+                .ToListAsync(cancellationToken);
+        }
+
+        var recovered = 0;
+        foreach (var chargeId in stale)
+        {
+            try
+            {
+                await using var scope = scopes.CreateAsyncScope();
+                if (await scope.ServiceProvider.GetRequiredService<ChargeService>().ResubmitAsync(chargeId, cancellationToken))
+                {
+                    recovered++;
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                LogRecoveryFailed(logger, ex, chargeId);
+            }
+        }
+
+        return recovered;
+    }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Recovery of charge {ChargeId} failed; retried on the next run")]
+    private static partial void LogRecoveryFailed(ILogger logger, Exception exception, Guid chargeId);
+}
+
 internal sealed class PaymentsRecurringJobs : IRecurringJobsRegistrar
 {
-    public void Register(IRecurringJobManager manager) =>
-        manager.AddOrUpdate<DunningJob>("payments:dunning", j => j.RunAsync(CancellationToken.None), Cron.Hourly(15),
-            new RecurringJobOptions { TimeZone = TimeZoneInfo.Utc });
+    public void Register(IRecurringJobManager manager)
+    {
+        var utc = new RecurringJobOptions { TimeZone = TimeZoneInfo.Utc };
+        manager.AddOrUpdate<DunningJob>("payments:dunning", j => j.RunAsync(CancellationToken.None), Cron.Hourly(15), utc);
+        manager.AddOrUpdate<ChargeRecoveryJob>("payments:charge-recovery", j => j.RunAsync(CancellationToken.None), "*/10 * * * *", utc);
+    }
 }

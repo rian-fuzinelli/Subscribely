@@ -78,7 +78,18 @@ internal static class WebhookEndpoints
         }
         catch (DbUpdateException ex) when (ex.IsUniqueViolation())
         {
-            return TypedResults.Ok(); // Duplicado: já recebido, nenhum novo processamento.
+            // Repetido. Se a primeira entrega foi gravada mas não chegou a ser processada (queda antes de enfileirar),
+            // o reenvio do gateway é a única chance de retomá-la.
+            var pendingId = await db.PaymentEvents.AsNoTracking()
+                .Where(e => e.Provider == provider && e.ProviderEventId == payload.Id && e.Status == PaymentEventStatus.Received)
+                .Select(e => (Guid?)e.Id)
+                .FirstOrDefaultAsync(ct);
+            if (pendingId is { } id)
+            {
+                jobs.Enqueue<ProcessPaymentEventJob>(j => j.RunAsync(id, CancellationToken.None));
+            }
+
+            return TypedResults.Ok();
         }
 
         jobs.Enqueue<ProcessPaymentEventJob>(j => j.RunAsync(received.Id, CancellationToken.None));
@@ -91,7 +102,7 @@ internal sealed class ChargeNotFoundYetException(string chargeId) : Exception($"
 
 /// <summary>
 /// Aplica um webhook à charge, tolerante a ordem e a repetição: charge já terminal → <c>Ignored</c>;
-/// valor divergente → <c>Rejected</c>; senão, transição + <c>Processed</c> na mesma transação.
+/// valor divergente → <c>Rejected</c>; sucesso tardio de uma charge sem resposta do gateway é aceito; senão, transição + <c>Processed</c> na mesma transação.
 /// </summary>
 internal sealed partial class ProcessPaymentEventJob(
     PaymentsDbContext db,
@@ -116,12 +127,18 @@ internal sealed partial class ProcessPaymentEventJob(
         var charge = await db.Charges.FirstOrDefaultAsync(c => c.GatewayChargeId == data.ChargeId, cancellationToken)
             ?? await db.Charges.FirstOrDefaultAsync(
                 c => c.InvoiceId == data.InvoiceId && c.GatewayChargeId == null && c.Status == ChargeStatus.Pending, cancellationToken)
+            ?? await db.Charges
+                .Where(c => c.InvoiceId == data.InvoiceId && c.GatewayChargeId == null
+                    && c.Status == ChargeStatus.Failed && c.FailureCode == Charge.GatewayUnavailable)
+                .OrderByDescending(c => c.Attempt)
+                .FirstOrDefaultAsync(cancellationToken)
             ?? throw new ChargeNotFoundYetException(data.ChargeId);
 
         tenantContext.Set(charge.TenantId, null, ActorType.Webhook, received.Provider);
         var now = time.GetUtcNow();
 
-        if (charge.IsTerminal)
+        var lateSuccess = charge.HasUnknownOutcome && payload.Type == WebhookPayload.Succeeded;
+        if (charge.IsTerminal && !lateSuccess)
         {
             LogIgnored(logger, received.ProviderEventId, charge.Id, charge.Status.ToString());
             received.Complete(PaymentEventStatus.Ignored, now, $"charge-already-{charge.Status.ToString().ToLowerInvariant()}");
@@ -133,7 +150,7 @@ internal sealed partial class ProcessPaymentEventJob(
         }
         else if (payload.Type == WebhookPayload.Succeeded)
         {
-            await SucceedAsync(charge, now, cancellationToken);
+            await SucceedAsync(charge, data.ChargeId, now, cancellationToken);
             received.Complete(PaymentEventStatus.Processed, now);
         }
         else if (payload.Type == WebhookPayload.Failed)
@@ -149,12 +166,21 @@ internal sealed partial class ProcessPaymentEventJob(
         await db.SaveChangesAsync(cancellationToken);
     }
 
-    private async Task SucceedAsync(Charge charge, DateTimeOffset now, CancellationToken ct)
+    private async Task SucceedAsync(Charge charge, string gatewayChargeId, DateTimeOffset now, CancellationToken ct)
     {
         charge.Succeed(now);
+        if (charge.GatewayChargeId is null)
+        {
+            charge.AttachGatewayCharge(gatewayChargeId);
+        }
+
         if (await billing.MarkInvoicePaidAsync(charge.InvoiceId, now, ct) == MarkInvoicePaidOutcome.Void)
         {
             LogPaidVoidInvoice(logger, charge.InvoiceId, charge.Id);
+        }
+        else if (await db.Charges.AnyAsync(c => c.InvoiceId == charge.InvoiceId && c.Id != charge.Id && c.Status == ChargeStatus.Succeeded, ct))
+        {
+            LogPaidTwice(logger, charge.InvoiceId, charge.Id);
         }
 
         if (await db.Dunnings.FirstOrDefaultAsync(d => d.InvoiceId == charge.InvoiceId, ct) is { } dunning)
@@ -170,6 +196,9 @@ internal sealed partial class ProcessPaymentEventJob(
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Payment event {EventId} rejected: amount {EventAmount} differs from charge {ChargeId} amount {ChargeAmount}")]
     private static partial void LogAmountMismatch(ILogger logger, string eventId, Guid chargeId, long eventAmount, long chargeAmount);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Invoice {InvoiceId} was paid twice (charge {ChargeId}); refund required")]
+    private static partial void LogPaidTwice(ILogger logger, Guid invoiceId, Guid chargeId);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Charge {ChargeId} succeeded for voided invoice {InvoiceId}; manual reconciliation required")]
     private static partial void LogPaidVoidInvoice(ILogger logger, Guid invoiceId, Guid chargeId);

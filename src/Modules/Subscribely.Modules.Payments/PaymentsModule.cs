@@ -28,6 +28,7 @@ public static class PaymentsModule
         services.AddScoped<ChargeService>();
         services.AddScoped<ProcessPaymentEventJob>();
         services.AddScoped<DunningJob>();
+        services.AddScoped<ChargeRecoveryJob>();
         services.AddScoped<FakeWebhookSender>();
         services.AddSingleton<FakeGatewayState>();
         services.AddScoped<IIntegrationEventHandler<InvoiceIssued>, OnInvoiceIssued>();
