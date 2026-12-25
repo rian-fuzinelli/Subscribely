@@ -16,6 +16,7 @@ public sealed class OutboxTests(ContainersFixture containers) : IAsyncLifetime
         services.AddModuleDbContext<SampleDbContext>(SampleDbContext.SchemaName);
         services.AddScoped<IIntegrationEventHandler<SampleHappened>, RecordingHandler>();
         services.AddScoped<IIntegrationEventHandler<SampleFailing>, FailingHandler>();
+        services.AddScoped<IIntegrationEventHandler<SampleTransient>, FailsOnceHandler>();
     });
 
     public async ValueTask InitializeAsync()
@@ -88,20 +89,35 @@ public sealed class OutboxTests(ContainersFixture containers) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task TransientFailure_WaitsBeforeRetrying_AndIsThenDelivered()
+    {
+        var marker = Guid.NewGuid();
+        await PublishAsync(new SampleTransient(marker));
+
+        await DrainAsync();
+        await DrainAsync();
+
+        var failed = (await FindMessageAsync(marker)).ShouldNotBeNull();
+        failed.Attempts.ShouldBe(1, "a second attempt right away would burn the retries during a short outage");
+        failed.ProcessedAt.ShouldBeNull();
+
+        _factory.Time.Advance(OutboxMessage.RetryDelays[0]);
+        await DrainAsync();
+
+        (await FindMessageAsync(marker))!.ProcessedAt.ShouldNotBeNull();
+    }
+
+    [Fact]
     public async Task FailingHandler_StopsAfterFiveAttempts()
     {
         var marker = Guid.NewGuid();
 
-        await using (var scope = _factory.Services.CreateAsyncScope())
-        {
-            var db = scope.ServiceProvider.GetRequiredService<SampleDbContext>();
-            db.Publish(new SampleFailing(marker));
-            await db.SaveChangesAsync(TestContext.Current.CancellationToken);
-        }
+        await PublishAsync(new SampleFailing(marker));
 
         for (var i = 0; i < 8; i++)
         {
             await DrainAsync();
+            _factory.Time.Advance(OutboxMessage.RetryDelays[^1]);
         }
 
         var message = (await FindMessageAsync(marker)).ShouldNotBeNull();
@@ -111,6 +127,14 @@ public sealed class OutboxTests(ContainersFixture containers) : IAsyncLifetime
     }
 
     public async ValueTask DisposeAsync() => await _factory.DisposeAsync();
+
+    private async Task PublishAsync(IIntegrationEvent @event)
+    {
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<SampleDbContext>();
+        db.Publish(@event);
+        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+    }
 
     private async Task DrainAsync()
     {
@@ -132,6 +156,16 @@ public sealed class OutboxTests(ContainersFixture containers) : IAsyncLifetime
     public sealed record SampleHappened(Guid Marker) : IIntegrationEvent;
 
     public sealed record SampleFailing(Guid Marker) : IIntegrationEvent;
+
+    public sealed record SampleTransient(Guid Marker) : IIntegrationEvent;
+
+    private sealed class FailsOnceHandler : IIntegrationEventHandler<SampleTransient>
+    {
+        private static readonly ConcurrentDictionary<Guid, bool> Failed = new();
+
+        public Task HandleAsync(SampleTransient @event, CancellationToken cancellationToken) =>
+            Failed.TryAdd(@event.Marker, true) ? throw new InvalidOperationException("transient failure") : Task.CompletedTask;
+    }
 
     private sealed class RecordingHandler : IIntegrationEventHandler<SampleHappened>
     {

@@ -9,6 +9,10 @@ public sealed class OutboxMessage
 {
     public const int MaxAttempts = 5;
 
+    /// <summary>Espera antes de cada nova tentativa: uma indisponibilidade curta não pode esgotar as tentativas.</summary>
+    public static readonly TimeSpan[] RetryDelays =
+        [TimeSpan.FromSeconds(10), TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(30)];
+
     internal static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     private OutboxMessage()
@@ -27,6 +31,9 @@ public sealed class OutboxMessage
     public DateTimeOffset? ProcessedAt { get; private set; }
 
     public int Attempts { get; private set; }
+
+    /// <summary>Antes disto a mensagem não é tentada de novo; <c>null</c> = pode ser processada já.</summary>
+    public DateTimeOffset? NextAttemptAt { get; private set; }
 
     public string? LastError { get; private set; }
 
@@ -53,9 +60,12 @@ public sealed class OutboxMessage
 
     internal void MarkProcessed(DateTimeOffset at) => ProcessedAt = at;
 
-    internal void MarkFailed(string error)
+    internal bool IsExhausted => Attempts >= MaxAttempts;
+
+    internal void MarkFailed(string error, DateTimeOffset at)
     {
         Attempts++;
+        NextAttemptAt = IsExhausted ? null : at + RetryDelays[Attempts - 1];
         LastError = error.Length > 2000 ? error[..2000] : error;
     }
 }

@@ -42,10 +42,12 @@ public sealed partial class OutboxProcessor(
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
 
         var batchSize = options.Value.BatchSize;
+        var now = timeProvider.GetUtcNow();
         var messages = await db.Messages
             .FromSql($"""
                 SELECT * FROM outbox.messages
                 WHERE processed_at IS NULL AND attempts < {OutboxMessage.MaxAttempts}
+                  AND (next_attempt_at IS NULL OR next_attempt_at <= {now})
                 ORDER BY occurred_at
                 LIMIT {batchSize}
                 FOR UPDATE SKIP LOCKED
@@ -61,8 +63,15 @@ public sealed partial class OutboxProcessor(
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                message.MarkFailed(ex.Message);
-                LogDispatchFailed(logger, ex, message.Id, message.Type, message.Attempts);
+                message.MarkFailed(ex.Message, timeProvider.GetUtcNow());
+                if (message.IsExhausted)
+                {
+                    LogExhausted(logger, ex, message.Id, message.Type);
+                }
+                else
+                {
+                    LogDispatchFailed(logger, ex, message.Id, message.Type, message.Attempts, message.NextAttemptAt);
+                }
             }
         }
 
@@ -97,8 +106,11 @@ public sealed partial class OutboxProcessor(
         }
     }
 
-    [LoggerMessage(Level = LogLevel.Error, Message = "Outbox message {MessageId} ({Type}) failed on attempt {Attempts}")]
-    private static partial void LogDispatchFailed(ILogger logger, Exception exception, Guid messageId, string type, int attempts);
+    [LoggerMessage(Level = LogLevel.Error, Message = "Outbox message {MessageId} ({Type}) failed on attempt {Attempts}; next attempt at {NextAttemptAt}")]
+    private static partial void LogDispatchFailed(ILogger logger, Exception exception, Guid messageId, string type, int attempts, DateTimeOffset? nextAttemptAt);
+
+    [LoggerMessage(Level = LogLevel.Critical, Message = "Outbox message {MessageId} ({Type}) ran out of attempts and needs manual intervention")]
+    private static partial void LogExhausted(ILogger logger, Exception exception, Guid messageId, string type);
 }
 
 /// <summary>Faz polling do outbox. Escolhido no lugar de um job recorrente do Hangfire (granularidade mínima de 1 min).</summary>
