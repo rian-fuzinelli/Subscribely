@@ -1,57 +1,57 @@
-# Decisões de arquitetura
+# Architecture decisions
 
-Formato: **Contexto → Decisão → Consequências**. Todas com status **Aceita**.
+Format: **Context → Decision → Consequences**. All of them are **Accepted**.
 
-## ADR-001 — Monolito modular com vertical slices
+## ADR-001: Modular monolith with vertical slices
 
-- **Contexto:** o domínio tem fronteiras claras (identidade, billing, pagamentos, uso, notificações, auditoria), mas o time é pequeno e microserviços trariam custo operacional sem benefício.
-- **Decisão:** um projeto por módulo; tudo `internal` exceto `Contracts` (interfaces e eventos). Cada feature é um slice (endpoint + handler) dentro do módulo.
-- **Consequências:** fronteiras garantidas pelo compilador e por testes de arquitetura (NetArchTest); módulos conversam só via contratos síncronos ou eventos. Extrair um serviço no futuro é mover um projeto.
+- **Context:** the domain has clear boundaries (identity, billing, payments, usage, notifications, audit), but the team is small and microservices would add operational cost with no benefit.
+- **Decision:** one project per module, with everything `internal` except `Contracts` (interfaces and events). Each feature is a slice (endpoint + handler) inside its module.
+- **Consequences:** the compiler and the architecture tests (NetArchTest) enforce the boundaries. Modules talk only through synchronous contracts or events. Extracting a service later means moving one project.
 
-## ADR-002 — Banco por tenant + banco Catálogo
+## ADR-002: One database per tenant, plus a Catalog database
 
-- **Contexto:** vazamento de dados entre clientes é a falha mais grave de um SaaS.
-- **Decisão:** cada tenant tem seu próprio banco (`subscribely_t_{slug}`) na mesma instância Postgres, criado automaticamente no signup. Um banco **Catálogo** guarda o *control plane* (tenants, usuários, planos, assinaturas, faturas, pagamentos, outbox, auditoria).
-- **Consequências:** isolamento físico dos dados de produto; cobrança e login consultam um único banco. Conexões vêm de um template no `appsettings` (sem senha por tenant em arquivo). Filtros globais do EF reforçam o isolamento no Catálogo.
+- **Context:** leaking data between customers is the most serious failure a SaaS can have.
+- **Decision:** each tenant has its own database (`subscribely_t_{slug}`) on the same PostgreSQL instance, created automatically at sign-up. A **Catalog** database holds the control plane (tenants, users, plans, subscriptions, invoices, payments, outbox, audit).
+- **Consequences:** product data is physically isolated, while billing and sign-in query a single database. Connections come from a template in `appsettings`, with no per-tenant password in a file. EF global filters reinforce the isolation in the Catalog.
 
-## ADR-003 — JWT próprio + refresh rotativo; API keys para o produto
+## ADR-003: Own JWT with rotating refresh tokens, and API keys for the product
 
-- **Contexto:** usuários gerenciam a conta; sistemas do cliente consomem o produto com quota.
-- **Decisão:** access token JWT de 15 min + refresh token rotativo com **detecção de reuso por família**. Endpoints de produto aceitam API key (`sk_live_…`, guardada como SHA-256, exibida uma vez) ou a sessão de um TenantAdmin (playground do portal).
-- **Consequências:** autocontido (sem IdP externo); RBAC com `PlatformAdmin`, `TenantAdmin` e `Member`; recurso de outro tenant responde **404** (não revela existência).
+- **Context:** users manage the account, while the customer's systems consume the product under a quota.
+- **Decision:** a 15-minute JWT access token plus a rotating refresh token with **reuse detection per family**. Product endpoints accept an API key (`sk_live_…`, stored as SHA-256 and shown once) or a TenantAdmin session (the portal playground).
+- **Consequences:** self-contained, with no external identity provider. Access is role-based, with `PlatformAdmin`, `TenantAdmin` and `Member`. A resource that belongs to another tenant returns **404**, so its existence is not revealed.
 
-## ADR-004 — Outbox transacional + Hangfire
+## ADR-004: Transactional outbox and Hangfire
 
-- **Contexto:** mudanças de estado precisam disparar efeitos (provisionar banco, enviar e-mail, cobrar) sem perder eventos quando algo falha.
-- **Decisão:** eventos gravados em `outbox.messages` **na mesma transação** da mudança; um despachante entrega aos consumidores. Trabalho pesado ou agendado roda no Hangfire (storage no Postgres).
-- **Consequências:** entrega *at-least-once* → todo consumidor e job é idempotente. Migrations e schema do Hangfire rodam sob *advisory lock* (seguro com várias réplicas).
+- **Context:** state changes must trigger effects (provision a database, send an email, charge a customer) without losing events when something fails.
+- **Decision:** events are written to `outbox.messages` **in the same transaction** as the change, and a dispatcher delivers them to the consumers. Heavy or scheduled work runs in Hangfire, stored in PostgreSQL.
+- **Consequences:** delivery is at least once, so every consumer and job is idempotent. Migrations and the Hangfire schema run under an advisory lock, which is safe with several replicas.
 
-## ADR-005 — Gateway de pagamento fake com webhooks assinados
+## ADR-005: Fake payment gateway with signed webhooks
 
-- **Contexto:** gateways reais exigem conta e acoplam testes a serviços externos.
-- **Decisão:** abstração `IPaymentGateway` com um provider fake, chamado por HTTP com retry e idempotência, que envia webhooks **HTTP reais** assinados com HMAC-SHA256. Recepção *insert-first* com chave única por evento.
-- **Consequências:** idempotência, ordem e assinatura testáveis localmente; trocar por Stripe é implementar a interface.
+- **Context:** real gateways require an account and tie the tests to external services.
+- **Decision:** an `IPaymentGateway` abstraction with a fake provider, called over HTTP with retries and idempotency, that sends **real HTTP** webhooks signed with HMAC-SHA256. They are received insert-first, with a unique key per event.
+- **Consequences:** idempotency, ordering and signatures can be tested locally. Switching to Stripe means implementing the interface.
 
-## ADR-006 — Dinheiro em centavos e tempo injetado
+## ADR-006: Money in cents and injected time
 
-- **Contexto:** proração e ciclos de cobrança não toleram erros de arredondamento nem testes dependentes do relógio.
-- **Decisão:** valores em `long` (centavos, BRL) com arredondamento *half-up* explícito; todo código usa `TimeProvider`.
-- **Consequências:** cálculos exatos; testes avançam o tempo com `FakeTimeProvider` (trial de 14 dias, dunning D+1/D+3/D+7).
+- **Context:** proration and billing cycles tolerate neither rounding errors nor tests that depend on the clock.
+- **Decision:** amounts are `long` values (cents, BRL) with explicit half-up rounding, and all code uses `TimeProvider`.
+- **Consequences:** calculations are exact, and tests move time forward with `FakeTimeProvider` (14-day trial, payment retries on days 1, 3 and 7).
 
-## ADR-007 — Auditoria append-only na mesma transação
+## ADR-007: Append-only audit in the same transaction
 
-- **Contexto:** billing e segurança exigem saber quem fez o quê, quando e de onde.
-- **Decisão:** interceptor do EF grava mudanças de entidades `[Auditable]` e ações explícitas na mesma transação; campos sensíveis marcados `[NotAudited]`. Trigger + `REVOKE` impedem `UPDATE`/`DELETE`.
-- **Consequências:** nada muda sem trilha; um teste de arquitetura obriga `[NotAudited]` em campos de hash/token/segredo.
+- **Context:** billing and security need to know who did what, when and from where.
+- **Decision:** an EF interceptor records changes to `[Auditable]` entities and explicit actions in the same transaction. Sensitive fields are marked `[NotAudited]`. A trigger and `REVOKE` prevent `UPDATE` and `DELETE`.
+- **Consequences:** nothing changes without a trail. An architecture test requires `[NotAudited]` on hash, token and secret fields.
 
-## ADR-008 — Spec-Driven Development
+## ADR-008: Spec-driven development
 
-- **Contexto:** o projeto é construído com apoio de IA; código sem especificação tende a divergir.
-- **Decisão:** cada módulo tem `spec.md` → `plan.md` → `tasks.md` em [`specs/`](../specs/); 1 tarefa = 1 commit.
-- **Consequências:** decisões rastreáveis até a spec; progresso registrado em [`specs/PROGRESS.md`](../specs/PROGRESS.md).
+- **Context:** the project is built with AI support, and code without a specification tends to drift.
+- **Decision:** each module has `spec.md` → `plan.md` → `tasks.md` in [`specs/`](../specs/). One task is one commit.
+- **Consequences:** decisions can be traced back to the spec, and progress is recorded in [`specs/PROGRESS.md`](../specs/PROGRESS.md).
 
-## ADR-009 — Portal web como BFF
+## ADR-009: Web portal as a BFF
 
-- **Contexto:** o portal precisa da API autenticada sem expor tokens a scripts do navegador.
-- **Decisão:** Next.js com Server Components e Server Actions; o JWT e o refresh token ficam em cookies `HttpOnly` e só o servidor do portal fala com a API. Código organizado em vertical slices (`web/src/features/<slice>`).
-- **Consequências:** nenhum token no JavaScript do navegador; cada tela tem o seu slice com dados, ações e componentes.
+- **Context:** the portal needs the authenticated API without exposing tokens to browser scripts.
+- **Decision:** Next.js with Server Components and Server Actions. The JWT and the refresh token stay in `HttpOnly` cookies, and only the portal server talks to the API. The code is organised in vertical slices (`web/src/features/<slice>`).
+- **Consequences:** no token reaches the browser's JavaScript. Each screen has its own slice with data, actions and components.
