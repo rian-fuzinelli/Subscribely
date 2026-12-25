@@ -26,6 +26,17 @@ the rest:
 - Next.js web portal, where customers see their subscription, invoices and usage.
 - Tests: more than 300 automated tests covering these flows end to end.
 
+## When something fails
+
+- **A module stops halfway:** events are saved in the same transaction as the change and delivered later. A failed delivery
+  is retried after 10 seconds, 1, 5 and 30 minutes. After five attempts the message stays in `outbox.messages` and is
+  logged as critical.
+- **The payment gateway does not answer:** the result is unknown, so the invoice stays open and retries are scheduled. If
+  the confirmation arrives later, it is accepted and the invoice is not charged again.
+- **The process stops while charging:** a job that runs every 10 minutes resubmits the charge with the same idempotency key.
+- **Redis is down:** product requests are allowed without counting, and the failure is logged. Availability was chosen over
+  an exact quota.
+
 ## Running locally
 
 All you need is [Docker Desktop](https://www.docker.com/products/docker-desktop/).

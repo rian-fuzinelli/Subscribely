@@ -24,13 +24,13 @@ Format: **Context → Decision → Consequences**. All of them are **Accepted**.
 
 - **Context:** state changes must trigger effects (provision a database, send an email, charge a customer) without losing events when something fails.
 - **Decision:** events are written to `outbox.messages` **in the same transaction** as the change, and a dispatcher delivers them to the consumers. Heavy or scheduled work runs in Hangfire, stored in PostgreSQL.
-- **Consequences:** delivery is at least once, so every consumer and job is idempotent. Migrations and the Hangfire schema run under an advisory lock, which is safe with several replicas.
+- **Consequences:** delivery is at least once, so every consumer and job is idempotent. Failed messages are retried with increasing delays (10 s, 1, 5 and 30 min), so a short outage does not exhaust the five attempts; an exhausted message is logged as critical and needs manual action. Migrations and the Hangfire schema run under an advisory lock, which is safe with several replicas.
 
 ## ADR-005: Fake payment gateway with signed webhooks
 
 - **Context:** real gateways require an account and tie the tests to external services.
 - **Decision:** an `IPaymentGateway` abstraction with a fake provider, called over HTTP with retries and idempotency, that sends **real HTTP** webhooks signed with HMAC-SHA256. They are received insert-first, with a unique key per event.
-- **Consequences:** idempotency, ordering and signatures can be tested locally. Switching to Stripe means implementing the interface.
+- **Consequences:** idempotency, ordering and signatures can be tested locally. A timeout means the outcome is unknown: a success that arrives later still settles the invoice, and a charge left without an answer is resubmitted with the same idempotency key. Switching to Stripe means implementing the interface.
 
 ## ADR-006: Money in cents and injected time
 
