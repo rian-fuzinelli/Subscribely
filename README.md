@@ -86,7 +86,7 @@ The full list, with the context and consequences of each one, is in the [archite
 All you need is [Docker Desktop](https://www.docker.com/products/docker-desktop/).
 
 ```bash
-git clone https://github.com/rian-fuzinelli/Subscribely.git
+git clone https://github.com/rianfuzinelli/Subscribely.git
 cd Subscribely
 cp .env.example .env
 docker compose up -d --build
