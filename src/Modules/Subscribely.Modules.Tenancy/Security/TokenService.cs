@@ -61,7 +61,16 @@ internal sealed class TokenService(IOptions<JwtOptions> options, TenancyDbContex
         var (next, secret) = RefreshToken.Issue(user.Id, current.FamilyId, now, _jwt.RefreshTokenLifetime);
         current.ReplaceWith(next, now);
         db.RefreshTokens.Add(next);
-        await db.SaveChangesAsync(ct);
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            // Outra requisição trocou o mesmo token primeiro.
+            return (RefreshOutcome.Invalid, null, null);
+        }
+
         return (RefreshOutcome.Rotated, new TokenPair(CreateAccessToken(user, tenant, now), (int)_jwt.AccessTokenLifetime.TotalSeconds, secret), user);
     }
 

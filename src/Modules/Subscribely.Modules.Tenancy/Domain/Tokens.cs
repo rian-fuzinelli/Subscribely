@@ -47,6 +47,9 @@ internal sealed class RefreshToken
 
     public Guid? ReplacedById { get; private set; }
 
+    /// <summary>Token de concorrência otimista (coluna de sistema <c>xmin</c>): só uma troca do mesmo token vence.</summary>
+    public uint Version { get; private set; }
+
     /// <summary>Já foi trocado ou revogado: reapresentá-lo indica roubo (reuso).</summary>
     public bool IsSpent => RevokedAt is not null || ReplacedById is not null;
 

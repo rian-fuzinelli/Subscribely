@@ -160,6 +160,19 @@ public sealed class SignupAndAuthTests(ContainersFixture containers) : IAsyncLif
     }
 
     [Fact]
+    public async Task Refresh_ConcurrentUseOfTheSameToken_IssuesOnlyOnePair()
+    {
+        var tenant = await Given.ActiveTenantAsync(_factory);
+        var client = _factory.CreateClient();
+
+        var responses = await Task.WhenAll(Enumerable.Range(0, 8)
+            .Select(_ => client.PostAsJsonAsync("/v1/auth/refresh", new { refreshToken = tenant.Tokens.RefreshToken }, Ct)));
+
+        responses.Count(r => r.StatusCode == HttpStatusCode.OK).ShouldBe(1);
+        responses.Count(r => r.StatusCode == HttpStatusCode.Unauthorized).ShouldBe(7);
+    }
+
+    [Fact]
     public async Task Refresh_Expired_Returns401()
     {
         var tenant = await Given.ActiveTenantAsync(_factory);
