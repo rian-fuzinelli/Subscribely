@@ -13,6 +13,12 @@ the rest:
 - **Usage limits** on requests and users for each plan, with alerts at 80% and 100%.
 - **Emails** for invitations, passwords, invoices and alerts, plus an **audit trail** of everything that changes.
 
+![Overview of an account on the Pro plan, with its trial, monthly requests and seats](docs/screenshots/overview.png)
+
+| Changing plans, with a preview of what happens | Using the demo product and watching the quota |
+|---|---|
+| ![Plan change screen](docs/screenshots/change-plan.png) | ![Playground with three projects](docs/screenshots/playground.png) |
+
 ## How it is built
 
 - .NET 10 API: a modular monolith with a dedicated database for each customer.
@@ -90,5 +96,9 @@ specs/                  specification of each module, written before the code
 docs/                   architecture decisions
 ```
 
-To understand the reasoning behind the technical choices, read the [architecture decisions](docs/architecture.md)
-and the [specs overview](specs/OVERVIEW.md), both in Portuguese.
+To understand the reasoning behind the technical choices, read the [architecture decisions](docs/architecture.md).
+The [specs overview](specs/OVERVIEW.md) is in Portuguese.
+
+## License
+
+[MIT](LICENSE)
